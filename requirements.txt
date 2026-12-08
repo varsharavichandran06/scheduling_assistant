@@ -1,3 +1,5 @@
+openai
 requests
 python-dotenv
+tzdata
 pytest
