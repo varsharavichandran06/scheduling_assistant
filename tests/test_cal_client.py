@@ -80,7 +80,15 @@ def test_get_available_slots(client):
         "start": "2026-12-09T00:00:00-08:00",
         "end": "2026-12-10T00:00:00-08:00",
         "timeZone": "America/Los_Angeles",
+        "bookingUidToReschedule": None,
     }
+
+
+def test_get_available_slots_for_reschedule(client):
+    client.get_available_slots(42, "2026-12-09T00:00:00-08:00", "2026-12-10T00:00:00-08:00",
+                               "America/Los_Angeles", booking_uid_to_reschedule="abc123")
+    _, _, kwargs = sent_request(client)
+    assert kwargs["params"]["bookingUidToReschedule"] == "abc123"
 
 
 def test_list_bookings_defaults_to_upcoming(client):
@@ -108,9 +116,9 @@ def test_get_booking(client):
     assert (method, url) == ("GET", f"{BASE_URL}/bookings/abc123")
 
 
-def test_create_booking_without_notes(client):
-    client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "ada@example.com",
-                          "America/Los_Angeles")
+def test_create_booking_with_email(client):
+    client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "America/Los_Angeles",
+                          email="ada@example.com")
     method, url, kwargs = sent_request(client)
     assert (method, url) == ("POST", f"{BASE_URL}/bookings")
     assert kwargs["headers"] == {"cal-api-version": BOOKINGS_API_VERSION}
@@ -119,22 +127,33 @@ def test_create_booking_without_notes(client):
         "start": "2026-12-09T18:00:00Z",
         "attendee": {
             "name": "Ada",
-            "email": "ada@example.com",
             "timeZone": "America/Los_Angeles",
+            "email": "ada@example.com",
         },
     }
 
 
+def test_create_booking_with_phone_only(client):
+    client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "America/Los_Angeles",
+                          phone="+14155550123")
+    _, _, kwargs = sent_request(client)
+    assert kwargs["json"]["attendee"] == {
+        "name": "Ada",
+        "timeZone": "America/Los_Angeles",
+        "phoneNumber": "+14155550123",
+    }
+
+
 def test_create_booking_with_notes(client):
-    client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "ada@example.com",
-                          "America/Los_Angeles", notes="Intro call")
+    client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "America/Los_Angeles",
+                          email="ada@example.com", notes="Intro call")
     _, _, kwargs = sent_request(client)
     assert kwargs["json"]["bookingFieldsResponses"] == {"notes": "Intro call"}
 
 
 def test_create_booking_ignores_empty_notes(client):
-    client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "ada@example.com",
-                          "America/Los_Angeles", notes="")
+    client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "America/Los_Angeles",
+                          email="ada@example.com", notes="")
     _, _, kwargs = sent_request(client)
     assert "bookingFieldsResponses" not in kwargs["json"]
 

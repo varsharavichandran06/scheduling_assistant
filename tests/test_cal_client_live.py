@@ -80,8 +80,8 @@ def test_booking_lifecycle(cal, me, event_type):
     if len(open_starts) < 2:
         pytest.skip("need two open slots in the next week")
 
-    booking = cal.create_booking(event_type["id"], open_starts[0], "Live Test", me["email"],
-                                 me["timeZone"], notes="Automated live test")
+    booking = cal.create_booking(event_type["id"], open_starts[0], "Live Test", me["timeZone"],
+                                 email=me["email"], notes="Automated live test")
     active_uid = booking["uid"]
     try:
         assert booking["status"] == "accepted"

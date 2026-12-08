@@ -33,16 +33,19 @@ class CalClient:
         """Return the user's event types (the templates bookings are made from)."""
         return self._request("GET", "/event-types", EVENT_TYPES_API_VERSION)
 
-    def get_available_slots(self, event_type_id, start, end, time_zone):
+    def get_available_slots(self, event_type_id, start, end, time_zone,
+                            booking_uid_to_reschedule=None):
         """Return open slots as {"YYYY-MM-DD": [{"start": iso_datetime}, ...]}.
 
-        start and end are ISO dates or datetimes; returned times are in time_zone.
+        start and end are ISO dates or datetimes; returned times are in time_zone. Pass
+        booking_uid_to_reschedule to treat that booking's current time as free.
         """
         params = {
             "eventTypeId": event_type_id,
             "start": start,
             "end": end,
             "timeZone": time_zone,
+            "bookingUidToReschedule": booking_uid_to_reschedule,
         }
         return self._request("GET", "/slots", SLOTS_API_VERSION, params=params)
 
@@ -54,18 +57,19 @@ class CalClient:
     def get_booking(self, uid):
         return self._request("GET", f"/bookings/{uid}", BOOKINGS_API_VERSION)
 
-    def create_booking(self, event_type_id, start, attendee_name, attendee_email,
-                       attendee_time_zone, notes=None):
-        """Book event_type_id at start (ISO datetime) with a single attendee."""
-        body = {
-            "eventTypeId": event_type_id,
-            "start": start,
-            "attendee": {
-                "name": attendee_name,
-                "email": attendee_email,
-                "timeZone": attendee_time_zone,
-            },
-        }
+    def create_booking(self, event_type_id, start, attendee_name, attendee_time_zone,
+                       email=None, phone=None, notes=None):
+        """Book event_type_id at start (ISO datetime) with a single attendee.
+
+        cal.com needs at least one of email or phone; which is required depends on the
+        event type's booking form.
+        """
+        attendee = {"name": attendee_name, "timeZone": attendee_time_zone}
+        if email:
+            attendee["email"] = email
+        if phone:
+            attendee["phoneNumber"] = phone
+        body = {"eventTypeId": event_type_id, "start": start, "attendee": attendee}
         if notes:
             body["bookingFieldsResponses"] = {"notes": notes}
         return self._request("POST", "/bookings", BOOKINGS_API_VERSION, json=body)
