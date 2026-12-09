@@ -33,6 +33,7 @@ PAGE_CSS = """
 /* No page scroll: the layout fills the window and only the boxes inside it scroll. */
 [data-testid="stMain"] { overflow: hidden; }
 [data-testid="stMainBlockContainer"] { padding-top: 4.5rem; padding-bottom: 1rem; }
+h1 { font-size: 1.9rem !important; white-space: nowrap; }
 
 /* Suggestion buttons share one line, so keep their text from being cut off. */
 .st-key-suggestions button { padding: 0.25rem 0.35rem; }
@@ -227,15 +228,16 @@ with st.sidebar:
         st.rerun()
     upcoming_panel()
 
+first_name = st.session_state.assistant.user_name.split(" ")[0]
+st.title(f"Welcome to your meeting scheduler, {first_name}" if first_name
+         else "Welcome to your meeting scheduler")
+
 chat_column, calendar_column = st.columns([3, 2], gap="large")
 
 with calendar_column:
     calendar_panel()
 
 with chat_column:
-    first_name = st.session_state.assistant.user_name.split(" ")[0]
-    st.title(f"Welcome, {first_name}" if first_name else "Welcome")
-
     # The conversation scrolls inside this invisible box, newest message at the bottom.
     chat_box = st.container(height=CHAT_HEIGHT, border=False, key="chat_box")
     with chat_box:
