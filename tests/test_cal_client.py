@@ -151,6 +151,13 @@ def test_create_booking_with_notes(client):
     assert kwargs["json"]["bookingFieldsResponses"] == {"notes": "Intro call"}
 
 
+def test_create_booking_with_answers_to_extra_questions(client):
+    client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "America/Los_Angeles",
+                          email="ada@example.com", notes="Intro call", answers={"company": "Acme"})
+    _, _, kwargs = sent_request(client)
+    assert kwargs["json"]["bookingFieldsResponses"] == {"company": "Acme", "notes": "Intro call"}
+
+
 def test_create_booking_ignores_empty_notes(client):
     client.create_booking(42, "2026-12-09T18:00:00Z", "Ada", "America/Los_Angeles",
                           email="ada@example.com", notes="")

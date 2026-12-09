@@ -9,7 +9,7 @@ import requests
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat import ChatCompletionMessageFunctionToolCall as ToolCall
 
-from assistant import MAX_TOOL_ROUNDS, SchedulingAssistant, _contact_requirements
+from assistant import MAX_TOOL_ROUNDS, SchedulingAssistant, _contact_requirements, _extra_questions
 from cal_client import CalApiError
 
 TIME_ZONE = "America/Los_Angeles"
@@ -26,6 +26,19 @@ EVENT_TYPE_PHONE = {
 EVENT_TYPE_EITHER = {
     "id": 60, "title": "Coffee chat", "lengthInMinutes": 60,
     "bookingFields": [{"slug": "email", "required": False}],
+}
+EVENT_TYPE_QUESTIONS = {
+    "id": 75, "title": "Founder intro", "lengthInMinutes": 30,
+    "bookingFields": [
+        {"slug": "name", "required": True},
+        {"slug": "email", "required": True},
+        {"slug": "location", "required": True},  # standard field: not an extra question
+        {"slug": "company", "label": "Company", "required": True},
+        {"slug": "stage", "label": "Stage", "required": True,
+         "options": [{"label": "Seed", "value": "seed"}, {"label": "Series A", "value": "series-a"}]},
+        {"slug": "referrer", "label": "Referrer", "required": False},
+        {"slug": "internal", "label": "Internal", "required": True, "hidden": True},
+    ],
 }
 
 # Open slots on Thu Dec 10, 2026, as cal.com would return them (Pacific time is UTC-8).
@@ -71,7 +84,9 @@ def tool_call(name, arguments, call_id="call_1"):
 def cal():
     cal = MagicMock()
     cal.get_me.return_value = {"name": "Founder", "timeZone": TIME_ZONE}
-    cal.list_event_types.return_value = [EVENT_TYPE_30, EVENT_TYPE_PHONE, EVENT_TYPE_EITHER]
+    cal.list_event_types.return_value = [
+        EVENT_TYPE_30, EVENT_TYPE_PHONE, EVENT_TYPE_EITHER, EVENT_TYPE_QUESTIONS
+    ]
     cal.list_bookings.return_value = []
     cal.get_available_slots.return_value = OPEN_SLOTS
     return cal
@@ -247,6 +262,21 @@ def test_list_bookings_passes_filters(assistant, cal):
     )
 
 
+def test_list_bookings_treats_filters_without_offset_as_local_time(assistant, cal):
+    cal.list_bookings.return_value = []
+    run_tool(assistant, "list_bookings", after_start="2026-12-09T00:00:00",
+             before_end="2026-12-09T23:59:59")
+    cal.list_bookings.assert_called_once_with(
+        "upcoming", "2026-12-09T00:00:00-08:00", "2026-12-09T23:59:59-08:00"
+    )
+
+
+def test_list_bookings_with_an_invalid_filter_returns_error(assistant):
+    assert run_tool(assistant, "list_bookings", after_start="wednesday")["error"].startswith(
+        "Invalid arguments"
+    )
+
+
 def test_list_bookings_empty_notes_become_none(assistant, cal):
     cal.list_bookings.return_value = [make_booking(description="")]
     assert run_tool(assistant, "list_bookings")["bookings"][0]["notes"] is None
@@ -276,91 +306,60 @@ def test_find_available_slots_treats_naive_times_as_local(assistant, cal):
     run_tool(assistant, "find_available_slots", event_type_id=30,
              start="2026-12-10T12:00:00", end="2026-12-10T17:00:00")
     cal.get_available_slots.assert_called_once_with(
-        30, "2026-12-10T12:00:00-08:00", "2026-12-10T17:00:00-08:00", TIME_ZONE
+        30, "2026-12-10T12:00:00-08:00", "2026-12-10T17:00:00-08:00", TIME_ZONE, None
     )
 
 
 
 
-# create_booking
+# find_available_slots for a booking being moved
 
 
-OUTSIDE_HOURS = ("That time is outside the available hours set in cal.com, or blocked on a "
-                 "connected calendar.")
+def test_find_available_slots_can_free_the_booking_being_moved(assistant, cal):
+    run_tool(assistant, "find_available_slots", event_type_id=30, start="2026-12-10T09:00:00-08:00",
+             end="2026-12-10T17:00:00-08:00", reschedule_uid="abc123")
+    assert cal.get_available_slots.call_args.args[4] == "abc123"
 
 
-def book(assistant, start, event_type_id=30):
+# create_booking: cal.com validates times, so the assistant just passes them through
+
+
+def book(assistant, start, event_type_id=30, **extra):
     return run_tool(assistant, "create_booking", event_type_id=event_type_id, start=start,
-                    attendee_name="Ada", attendee_email="ada@example.com")
+                    attendee_name="Ada", attendee_email="ada@example.com", **extra)
 
 
-def test_create_booking_in_open_slot(assistant, cal):
+def test_create_booking_sends_details_to_cal_com(assistant, cal):
     cal.create_booking.return_value = make_booking()
-    result = run_tool(assistant, "create_booking", event_type_id=30,
-                      start="2026-12-10T12:00:00-08:00", attendee_name="Ada",
-                      attendee_email="ada@example.com", notes="Intro chat")
+    result = book(assistant, "2026-12-10T12:00:00-08:00", notes="Intro chat")
 
     cal.create_booking.assert_called_once_with(
         30, "2026-12-10T12:00:00-08:00", "Ada", TIME_ZONE,
-        email="ada@example.com", phone=None, notes="Intro chat",
+        email="ada@example.com", phone=None, notes="Intro chat", answers=None,
     )
     assert result["booked"]["uid"] == "abc123"
 
 
-def test_create_booking_checks_slots_for_the_whole_local_day(assistant, cal):
+def test_create_booking_does_not_second_guess_the_time(assistant, cal):
+    # A 45-minute event only lists slots every 45 minutes, so 2:00 PM isn't listed, but
+    # cal.com books it. Validation is left to cal.com.
     cal.create_booking.return_value = make_booking()
-    book(assistant, "2026-12-10T12:00:00-08:00")
-    cal.get_available_slots.assert_called_once_with(
-        30, "2026-12-10T00:00:00-08:00", "2026-12-11T00:00:00-08:00", TIME_ZONE, None
-    )
-
-
-def test_create_booking_outside_available_hours(assistant, cal):
-    assert book(assistant, "2026-12-10T19:00:00-08:00") == {"error": OUTSIDE_HOURS}
-    cal.create_booking.assert_not_called()
-
-
-def test_create_booking_off_slot_time_is_rejected(assistant, cal):
-    # cal.com itself accepts an odd time like 12:07 within working hours.
-    assert book(assistant, "2026-12-10T12:07:00-08:00") == {"error": OUTSIDE_HOURS}
-    cal.create_booking.assert_not_called()
-
-
-def test_create_booking_names_the_clashing_meeting(assistant, cal):
-    cal.get_available_slots.return_value = {}
-    cal.list_bookings.return_value = [make_booking()]  # 12:00-12:30
-    assert book(assistant, "2026-12-10T12:15:00-08:00") == {
-        "error": 'That clashes with "30 min meeting between Founder and Ada" at Thu, Dec 10, 12:00 PM.'
-    }
-    cal.create_booking.assert_not_called()
-
-
-def test_create_booking_clash_check_looks_around_the_meeting(assistant, cal):
-    cal.get_available_slots.return_value = {}
-    book(assistant, "2026-12-10T12:15:00-08:00")
-    cal.list_bookings.assert_called_once_with(
-        "upcoming", "2026-12-09T12:15:00-08:00", "2026-12-11T12:45:00-08:00"
-    )
-
-
-def test_create_booking_back_to_back_is_not_a_clash(assistant, cal):
-    cal.get_available_slots.return_value = {}
-    cal.list_bookings.return_value = [make_booking()]  # ends 12:30
-    assert book(assistant, "2026-12-10T12:30:00-08:00") == {"error": OUTSIDE_HOURS}
-
-
-def test_create_booking_rejects_past_time(assistant, cal):
-    assert book(assistant, "2026-12-07T08:00:00-08:00") == {"error": "That time is in the past."}
+    result = run_tool(assistant, "create_booking", event_type_id=45,
+                      start="2026-12-10T14:00:00-08:00", attendee_name="Ada",
+                      attendee_phone="+14155550123")
+    assert "booked" in result
     cal.get_available_slots.assert_not_called()
-    cal.create_booking.assert_not_called()
+    cal.list_bookings.assert_not_called()
 
 
-def test_create_booking_rejects_unknown_event_type(assistant, cal):
-    assert book(assistant, "2026-12-10T12:00:00-08:00", event_type_id=999) == {
-        "error": "Unknown event type id 999."
-    }
-    cal.get_available_slots.assert_not_called()
-    cal.create_booking.assert_not_called()
+@pytest.mark.parametrize("message", [
+    "User either already has booking at this time or is not available",
+    "Attempting to book a meeting in the past.",
+])
+def test_create_booking_passes_cal_com_refusal_to_the_model(assistant, cal, message):
+    cal.create_booking.side_effect = CalApiError(409, message)
+    assert book(assistant, "2026-12-10T19:00:00-08:00") == {"error": message}
+
 
 
 def test_create_booking_treats_naive_time_as_local(assistant, cal):
@@ -369,43 +368,16 @@ def test_create_booking_treats_naive_time_as_local(assistant, cal):
     assert cal.create_booking.call_args.args[1] == "2026-12-10T12:00:00-08:00"
 
 
-def test_create_booking_accepts_same_instant_in_utc(assistant, cal):
-    cal.create_booking.return_value = make_booking()
-    assert "booked" in book(assistant, "2026-12-10T20:00:00Z")
+# What each event type's booking form requires: read from the API, never assumed
 
 
-# check_time
-
-
-def test_check_time_open_slot(assistant):
-    result = run_tool(assistant, "check_time", event_type_id=30, start="2026-12-10T12:30:00-08:00")
-    assert result == {"bookable": True}
-
-
-def test_check_time_gives_reason(assistant):
-    result = run_tool(assistant, "check_time", event_type_id=30, start="2026-12-11T17:00:00-08:00")
-    assert result == {"bookable": False, "reason": OUTSIDE_HOURS}
-
-
-def test_check_time_for_reschedule_frees_the_booking_being_moved(assistant, cal):
-    run_tool(assistant, "check_time", event_type_id=30, start="2026-12-10T12:30:00-08:00",
-             reschedule_uid="abc123")
-    assert cal.get_available_slots.call_args.args[4] == "abc123"
-
-
-def test_check_time_unknown_event_type(assistant):
-    result = run_tool(assistant, "check_time", event_type_id=999, start="2026-12-10T12:00:00-08:00")
-    assert result == {"error": "Unknown event type id 999."}
-
-
-# Attendee contact details, which each event type's booking form decides
-
-
-def test_system_prompt_lists_contact_needs_per_event_type(assistant):
+def test_system_prompt_lists_what_each_event_type_needs(assistant):
     prompt = assistant._system_prompt()
-    assert "- id 30: 30 min meeting (30 min); attendee needs email" in prompt
-    assert "- id 45: Phone screen (45 min); attendee needs phone number" in prompt
-    assert "- id 60: Coffee chat (60 min); attendee needs an email or phone number" in prompt
+    assert "- id 30: 30 min meeting (30 min); attendee needs email\n" in prompt
+    assert "- id 45: Phone screen (45 min); attendee needs phone number\n" in prompt
+    assert "- id 60: Coffee chat (60 min); attendee needs an email or phone number\n" in prompt
+    assert ("- id 75: Founder intro (30 min); attendee needs email; also ask: "
+            "Company (key: company), Stage (key: stage, one of: seed, series-a)\n") in prompt
 
 
 def test_contact_requirements_from_booking_form():
@@ -414,27 +386,20 @@ def test_contact_requirements_from_booking_form():
     assert _contact_requirements(EVENT_TYPE_EITHER) == {"email": False, "phone": False}
 
 
-def test_hidden_fields_are_not_required():
+def test_hidden_contact_fields_are_not_required():
     event_type = {"bookingFields": [{"slug": "email", "required": True, "hidden": True},
                                     {"slug": "attendeePhoneNumber", "required": True}]}
     assert _contact_requirements(event_type) == {"email": False, "phone": True}
 
 
-def test_create_booking_requires_email_when_form_does(assistant, cal):
-    result = run_tool(assistant, "create_booking", event_type_id=30,
-                      start="2026-12-10T12:00:00-08:00", attendee_name="Ada",
-                      attendee_phone="+14155550123")
-    assert result == {"error": "This event type needs the attendee's email."}
-    cal.get_available_slots.assert_not_called()
-    cal.create_booking.assert_not_called()
+def test_extra_questions_skip_standard_optional_and_hidden_fields():
+    assert [q["key"] for q in _extra_questions(EVENT_TYPE_QUESTIONS)] == ["company", "stage"]
 
 
-def test_create_booking_requires_phone_when_form_does(assistant, cal):
-    result = run_tool(assistant, "create_booking", event_type_id=45,
-                      start="2026-12-10T12:00:00-08:00", attendee_name="Ada",
-                      attendee_email="ada@example.com")
-    assert result == {"error": "This event type needs the attendee's phone number."}
-    cal.create_booking.assert_not_called()
+def test_extra_questions_for_default_form_is_empty():
+    assert _extra_questions(EVENT_TYPE_30) == []
+
+
 
 
 def test_create_booking_with_phone_only_when_email_is_optional(assistant, cal):
@@ -444,15 +409,19 @@ def test_create_booking_with_phone_only_when_email_is_optional(assistant, cal):
                       attendee_phone="+14155550123")
     assert "booked" in result
     assert cal.create_booking.call_args.kwargs == {
-        "email": None, "phone": "+14155550123", "notes": None
+        "email": None, "phone": "+14155550123", "notes": None, "answers": None
     }
 
 
-def test_create_booking_needs_some_contact_even_when_both_are_optional(assistant, cal):
-    result = run_tool(assistant, "create_booking", event_type_id=60,
-                      start="2026-12-10T12:00:00-08:00", attendee_name="Ada")
-    assert result == {"error": "cal.com needs an email or phone number for the attendee."}
-    cal.create_booking.assert_not_called()
+
+
+
+def test_create_booking_sends_answers_to_extra_questions(assistant, cal):
+    cal.create_booking.return_value = make_booking()
+    answers = {"company": "Acme", "stage": "seed"}
+    assert "booked" in book(assistant, "2026-12-10T12:00:00-08:00", event_type_id=75,
+                            answers=answers)
+    assert cal.create_booking.call_args.kwargs["answers"] == answers
 
 
 # cancel_booking
@@ -466,66 +435,44 @@ def test_cancel_booking_passes_reason(assistant, cal):
     assert result["cancelled"]["status"] == "cancelled"
 
 
+def test_cancel_unknown_booking_returns_error(assistant, cal):
+    cal.cancel_booking.side_effect = CalApiError(404, "Booking not found")
+    assert run_tool(assistant, "cancel_booking", uid="nope") == {"error": "Booking not found"}
+
+
 # reschedule_booking
 
 
-OTHER_BOOKING = make_booking(uid="other", title="Board prep",
-                             start="2026-12-10T22:00:00.000Z", end="2026-12-10T23:00:00.000Z")
-
-
-def reschedule(assistant, new_start):
-    return run_tool(assistant, "reschedule_booking", uid="abc123", new_start=new_start)
-
-
-def test_reschedule_booking_to_open_slot(assistant, cal):
-    cal.get_booking.return_value = make_booking()
+def test_reschedule_booking_sends_new_time_and_returns_new_booking(assistant, cal):
     cal.reschedule_booking.return_value = make_booking(uid="new456",
                                                        start="2026-12-10T21:00:00.000Z",
                                                        end="2026-12-10T21:30:00.000Z")
     result = run_tool(assistant, "reschedule_booking", uid="abc123",
                       new_start="2026-12-10T13:00:00-08:00", reason="Running late")
 
-    cal.get_available_slots.assert_called_once_with(
-        30, "2026-12-10T00:00:00-08:00", "2026-12-11T00:00:00-08:00", TIME_ZONE, "abc123"
-    )
     cal.reschedule_booking.assert_called_once_with("abc123", "2026-12-10T13:00:00-08:00",
                                                    "Running late")
     assert result["rescheduled"]["uid"] == "new456"
     assert result["rescheduled"]["start"] == "2026-12-10T13:00:00-08:00"
+    cal.get_available_slots.assert_not_called()
 
 
-def test_reschedule_rejects_time_outside_available_hours(assistant, cal):
-    cal.get_booking.return_value = make_booking()
-    assert reschedule(assistant, "2026-12-10T19:00:00-08:00") == {"error": OUTSIDE_HOURS}
-    cal.reschedule_booking.assert_not_called()
+def test_reschedule_booking_treats_naive_time_as_local(assistant, cal):
+    cal.reschedule_booking.return_value = make_booking(uid="new456")
+    run_tool(assistant, "reschedule_booking", uid="abc123", new_start="2026-12-10T13:00:00")
+    assert cal.reschedule_booking.call_args.args[1] == "2026-12-10T13:00:00-08:00"
 
 
-def test_reschedule_does_not_clash_with_itself(assistant, cal):
-    cal.get_booking.return_value = make_booking()
-    cal.get_available_slots.return_value = {}
-    cal.list_bookings.return_value = [make_booking()]
-    assert reschedule(assistant, "2026-12-10T12:15:00-08:00") == {"error": OUTSIDE_HOURS}
+def test_reschedule_passes_cal_com_refusal_to_the_model(assistant, cal):
+    message = "User either already has booking at this time or is not available"
+    cal.reschedule_booking.side_effect = CalApiError(409, message)
+    result = run_tool(assistant, "reschedule_booking", uid="abc123",
+                      new_start="2026-12-10T19:00:00-08:00")
+    assert result == {"error": message}
 
 
-def test_reschedule_names_clash_using_the_meetings_own_length(assistant, cal):
-    # A one-hour meeting moved to 1:30 PM would run into Board prep at 2 PM.
-    cal.get_booking.return_value = make_booking(end="2026-12-10T21:00:00.000Z")
-    cal.get_available_slots.return_value = {}
-    cal.list_bookings.return_value = [OTHER_BOOKING]
-    assert reschedule(assistant, "2026-12-10T13:30:00-08:00") == {
-        "error": 'That clashes with "Board prep" at Thu, Dec 10, 2:00 PM.'
-    }
-
-
-def test_reschedule_rejects_past_time(assistant, cal):
-    cal.get_booking.return_value = make_booking()
-    assert reschedule(assistant, "2026-12-06T10:00:00-08:00") == {"error": "That time is in the past."}
-    cal.reschedule_booking.assert_not_called()
-
-
-def test_reschedule_unknown_booking_returns_error(assistant, cal):
-    cal.get_booking.side_effect = CalApiError(404, "Booking with uid=nope was not found")
-    result = run_tool(assistant, "reschedule_booking", uid="nope",
-                      new_start="2026-12-10T12:00:00-08:00")
-    assert result == {"error": "Booking with uid=nope was not found"}
-    cal.reschedule_booking.assert_not_called()
+def test_required_notes_field_is_listed_as_a_question():
+    event_type = {"bookingFields": [{"slug": "email", "required": True},
+                                    {"slug": "notes", "label": "What do you want to discuss?",
+                                     "required": True}]}
+    assert [q["key"] for q in _extra_questions(event_type)] == ["notes"]

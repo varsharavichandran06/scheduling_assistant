@@ -58,11 +58,11 @@ class CalClient:
         return self._request("GET", f"/bookings/{uid}", BOOKINGS_API_VERSION)
 
     def create_booking(self, event_type_id, start, attendee_name, attendee_time_zone,
-                       email=None, phone=None, notes=None):
+                       email=None, phone=None, notes=None, answers=None):
         """Book event_type_id at start (ISO datetime) with a single attendee.
 
         cal.com needs at least one of email or phone; which is required depends on the
-        event type's booking form.
+        event type's booking form. answers maps extra form field keys to the attendee's replies.
         """
         attendee = {"name": attendee_name, "timeZone": attendee_time_zone}
         if email:
@@ -70,8 +70,11 @@ class CalClient:
         if phone:
             attendee["phoneNumber"] = phone
         body = {"eventTypeId": event_type_id, "start": start, "attendee": attendee}
+        responses = dict(answers or {})
         if notes:
-            body["bookingFieldsResponses"] = {"notes": notes}
+            responses["notes"] = notes
+        if responses:
+            body["bookingFieldsResponses"] = responses
         return self._request("POST", "/bookings", BOOKINGS_API_VERSION, json=body)
 
     def cancel_booking(self, uid, reason=None):

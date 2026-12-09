@@ -11,38 +11,40 @@ from cal_client import CalApiError
 
 MODEL = "gpt-4.1-mini"
 
+# Low randomness keeps tool calls (dates, ids) consistent from one run to the next.
+TEMPERATURE = 0.2
+
 # Upper bound on model/tool round trips for a single user message.
 MAX_TOOL_ROUNDS = 8
 
 SYSTEM_PROMPT = """\
-You are a scheduling assistant for {name}, a busy founder who runs their day out of cal.com. \
-Be brief, warm and efficient.
+You are a scheduling assistant for {name}, who manages their calendar on cal.com. Be brief.
 
 Current time: {now} ({time_zone}).
 The next two weeks:
 {days}
 
-Their event types (every booking uses one):
+Their event types (every booking uses one), with what the attendee must provide for each:
 {event_types}
 
 Rules:
-- Interpret all times in {time_zone}. Pass tools ISO 8601 datetimes with a UTC offset.
-- Morning means 8 AM-12 PM, afternoon 12-5 PM, evening 5-8 PM.
-- To book, you need an event type, a time, the attendee's name, and the contact details that \
-event type requires (listed above). Ask once whether they want to add a short note, but don't insist. Choose the event type whose length \
-matches the request; if none or several match, ask.
-- Which times can be booked depends on the user's availability settings in cal.com. When the \
-user names a specific time, check it with check_time before asking them to confirm.
-- For vague requests ("Thursday afternoon"), suggest times with find_available_slots. Never list \
-every open slot: offer at most three well-spread options.
-- If a time can't be booked, give the reason check_time returns and offer the nearest open slots.
-- Before calling create_booking, cancel_booking or reschedule_booking, state exactly what will \
-happen and wait for the user's explicit confirmation.
-- To find a booking the user refers to ("my 3pm", "the intro with Sam"), use list_bookings. \
-If more than one booking could match, ask which one.
-- Rescheduling gives the booking a new uid; use the new one from then on.
-- Show times in a readable form like "Thu, Dec 10, 2:00 PM". Never show uids or ids.
-- If a tool returns an error, explain it plainly and suggest a next step.
+- All times are in {time_zone}. Pass tools local ISO 8601 datetimes without a UTC offset, \
+like 2026-12-10T14:00:00, and never convert time zones yourself.
+- Only ask the user for what cal.com needs: the event type, the time, and the details listed \
+above for that event type. Never ask for anything else up front; pass optional extras (like a \
+note) only if the user offers them. If cal.com says something else is required, ask the user \
+for it and try again.
+- cal.com decides what is available, not you. Use find_available_slots only to suggest times \
+when the user is vague. If cal.com refuses a request, explain its message.
+- Before calling create_booking, cancel_booking or reschedule_booking, confirm with the user \
+what will happen. Confirm only once: the user's yes covers the whole action, including any \
+detail cal.com asks for afterwards. Once they have said yes, never ask them to confirm again; \
+make the call as soon as you have what you need.
+- When the user refers to a booking ("cancel wed 1 pm", "move my 3pm"), always look it up with \
+list_bookings first. Never ask them for details you can find yourself; ask only if several \
+bookings match.
+- Rescheduling gives the booking a new uid; use the new one afterwards.
+- Show times in a readable form. Never show uids or ids.
 """
 
 TOOLS = [
@@ -74,29 +76,6 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "check_time",
-            "description": (
-                "Check whether a meeting of this event type can be booked at a specific time, "
-                "and if not, why."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "event_type_id": {"type": "integer"},
-                    "start": {"type": "string", "description": "Start time, ISO datetime."},
-                    "reschedule_uid": {
-                        "type": "string",
-                        "description": "When rescheduling, the booking being moved, so its "
-                                       "current time counts as free.",
-                    },
-                },
-                "required": ["event_type_id", "start"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "find_available_slots",
             "description": "Find open start times for an event type within a time window.",
             "parameters": {
@@ -105,6 +84,11 @@ TOOLS = [
                     "event_type_id": {"type": "integer"},
                     "start": {"type": "string", "description": "Window start, ISO datetime."},
                     "end": {"type": "string", "description": "Window end, ISO datetime."},
+                    "reschedule_uid": {
+                        "type": "string",
+                        "description": "When looking for a new time for an existing booking, "
+                                       "that booking, so its current time counts as free.",
+                    },
                 },
                 "required": ["event_type_id", "start", "end"],
             },
@@ -127,6 +111,12 @@ TOOLS = [
                         "description": "International format, e.g. +14155550123.",
                     },
                     "notes": {"type": "string", "description": "Optional note for the meeting."},
+                    "answers": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string"},
+                        "description": "Answers to the event type's extra required questions, "
+                                       "keyed by the key shown for each question.",
+                    },
                 },
                 "required": ["event_type_id", "start", "attendee_name"],
             },
@@ -180,7 +170,6 @@ class SchedulingAssistant:
         self._messages = [{"role": "system", "content": ""}]
         self._tool_handlers = {
             "list_bookings": self._list_bookings,
-            "check_time": self._check_time_tool,
             "find_available_slots": self._find_available_slots,
             "create_booking": self._create_booking,
             "cancel_booking": self._cancel_booking,
@@ -205,7 +194,7 @@ class SchedulingAssistant:
 
         for _ in range(MAX_TOOL_ROUNDS):
             response = self._llm.chat.completions.create(
-                model=self._model, messages=self._messages, tools=TOOLS
+                model=self._model, messages=self._messages, tools=TOOLS, temperature=TEMPERATURE
             )
             message = response.choices[0].message
             self._messages.append(message.model_dump(exclude_none=True))
@@ -229,7 +218,7 @@ class SchedulingAssistant:
         )
         event_types = "\n".join(
             f"- id {e['id']}: {e['title']} ({e['lengthInMinutes']} min); "
-            f"attendee needs {_describe_contact(_contact_requirements(e))}"
+            f"attendee needs {_describe_requirements(e)}"
             for e in self._event_types.values()
         ) or "- none (the user must create one in cal.com before booking)"
         return SYSTEM_PROMPT.format(
@@ -257,39 +246,25 @@ class SchedulingAssistant:
     # Tool handlers
 
     def _list_bookings(self, status="upcoming", after_start=None, before_end=None):
-        bookings = self._cal.list_bookings(status, after_start, before_end)
+        bookings = self._cal.list_bookings(
+            status,
+            self._parse(after_start).isoformat() if after_start else None,
+            self._parse(before_end).isoformat() if before_end else None,
+        )
         return {"bookings": [self._summarize_booking(b) for b in bookings]}
 
-    def _check_time_tool(self, event_type_id, start, reschedule_uid=None):
-        if event_type_id not in self._event_types:
-            return {"error": f"Unknown event type id {event_type_id}."}
-        start = self._parse(start)
-        problem = self._check_time(event_type_id, start, self._end_of(event_type_id, start),
-                                   reschedule_uid)
-        return {"bookable": False, "reason": problem} if problem else {"bookable": True}
-
-    def _find_available_slots(self, event_type_id, start, end):
+    def _find_available_slots(self, event_type_id, start, end, reschedule_uid=None):
         slots = self._cal.get_available_slots(
-            event_type_id, self._parse(start).isoformat(), self._parse(end).isoformat(), self._tz.key
+            event_type_id, self._parse(start).isoformat(), self._parse(end).isoformat(),
+            self._tz.key, reschedule_uid,
         )
         return {"slots": [slot["start"] for day in sorted(slots) for slot in slots[day]]}
 
     def _create_booking(self, event_type_id, start, attendee_name, attendee_email=None,
-                        attendee_phone=None, notes=None):
-        if event_type_id not in self._event_types:
-            return {"error": f"Unknown event type id {event_type_id}."}
-        problem = _missing_contact(_contact_requirements(self._event_types[event_type_id]),
-                                   attendee_email, attendee_phone)
-        if problem:
-            return {"error": problem}
-        start = self._parse(start)
-        # cal.com accepts some times it never offered over the API, so check first.
-        problem = self._check_time(event_type_id, start, self._end_of(event_type_id, start))
-        if problem:
-            return {"error": problem}
+                        attendee_phone=None, notes=None, answers=None):
         booking = self._cal.create_booking(
-            event_type_id, start.isoformat(), attendee_name, self._tz.key,
-            email=attendee_email, phone=attendee_phone, notes=notes,
+            event_type_id, self._parse(start).isoformat(), attendee_name, self._tz.key,
+            email=attendee_email, phone=attendee_phone, notes=notes, answers=answers,
         )
         return {"booked": self._summarize_booking(booking)}
 
@@ -298,14 +273,8 @@ class SchedulingAssistant:
         return {"cancelled": self._summarize_booking(booking)}
 
     def _reschedule_booking(self, uid, new_start, reason=None):
-        booking = self._cal.get_booking(uid)
-        new_start = self._parse(new_start)
-        duration = datetime.fromisoformat(booking["end"]) - datetime.fromisoformat(booking["start"])
-        problem = self._check_time(booking["eventTypeId"], new_start, new_start + duration, uid)
-        if problem:
-            return {"error": problem}
-        rescheduled = self._cal.reschedule_booking(uid, new_start.isoformat(), reason)
-        return {"rescheduled": self._summarize_booking(rescheduled)}
+        booking = self._cal.reschedule_booking(uid, self._parse(new_start).isoformat(), reason)
+        return {"rescheduled": self._summarize_booking(booking)}
 
     # Helpers
 
@@ -313,47 +282,6 @@ class SchedulingAssistant:
         """Parse an ISO datetime; times without an offset are taken as the user's local time."""
         parsed = datetime.fromisoformat(value)
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=self._tz)
-
-    def _end_of(self, event_type_id, start):
-        return start + timedelta(minutes=self._event_types[event_type_id]["lengthInMinutes"])
-
-    def _check_time(self, event_type_id, start, end, reschedule_uid=None):
-        """Return why a meeting from start to end can't be booked, or None if start is an open slot.
-
-        Open slots come from the account's own availability settings in cal.com, so this
-        adapts to whichever account the API key belongs to.
-        """
-        if start < self._clock(self._tz):
-            return "That time is in the past."
-        day_start = start.astimezone(self._tz).replace(hour=0, minute=0, second=0, microsecond=0)
-        slots = self._cal.get_available_slots(
-            event_type_id, day_start.isoformat(), (day_start + timedelta(days=1)).isoformat(),
-            self._tz.key, reschedule_uid,
-        )
-        if any(datetime.fromisoformat(slot["start"]) == start
-               for day in slots.values() for slot in day):
-            return None
-        clash = self._find_clash(start, end, reschedule_uid)
-        if clash:
-            local = datetime.fromisoformat(clash["start"]).astimezone(self._tz)
-            when = f"{local:%a, %b} {local.day}, " + local.strftime("%I:%M %p").lstrip("0")
-            return f"That clashes with \"{clash['title']}\" at {when}."
-        return ("That time is outside the available hours set in cal.com, or blocked on a "
-                "connected calendar.")
-
-    def _find_clash(self, start, end, ignore_uid):
-        """Return the booking overlapping start-end, if any."""
-        # A one-day margin catches meetings that start earlier but run into this one.
-        nearby = self._cal.list_bookings(
-            "upcoming", (start - timedelta(days=1)).isoformat(), (end + timedelta(days=1)).isoformat()
-        )
-        for booking in nearby:
-            if booking["uid"] == ignore_uid:
-                continue
-            if (datetime.fromisoformat(booking["start"]) < end
-                    and start < datetime.fromisoformat(booking["end"])):
-                return booking
-        return None
 
     def _summarize_booking(self, booking):
         """Keep only what the model needs, with times in the user's time zone."""
@@ -374,8 +302,14 @@ class SchedulingAssistant:
         return datetime.fromisoformat(value).astimezone(self._tz).isoformat()
 
 
+# Booking form fields that aren't extra questions: the attendee's name and contact details are
+# handled separately, and these don't apply when booking through the assistant.
+_STANDARD_FIELDS = {"name", "email", "attendeePhoneNumber", "location", "guests",
+                    "rescheduleReason", "title"}
+
+
 def _contact_requirements(event_type):
-    """Which attendee contact details an event type's booking form requires.
+    """Which attendee contact details the event type's booking form requires.
 
     Each cal.com account configures this per event type; email is required by default.
     """
@@ -390,19 +324,32 @@ def _contact_requirements(event_type):
     return {"email": required("email", True), "phone": required("attendeePhoneNumber", False)}
 
 
-def _describe_contact(requirements):
+def _extra_questions(event_type):
+    """Custom questions in the booking form that must be answered, as key/label/options."""
+    questions = []
+    for field in event_type.get("bookingFields", []):
+        if (field.get("slug") in _STANDARD_FIELDS or not field.get("required")
+                or field.get("hidden")):
+            continue
+        options = [option["value"] if isinstance(option, dict) else option
+                   for option in field.get("options") or []]
+        questions.append({"key": field["slug"], "label": field.get("label") or field["slug"],
+                          "options": options})
+    return questions
+
+
+def _describe_requirements(event_type):
+    """One line for the prompt: what the attendee must provide for this event type."""
+    contact = _contact_requirements(event_type)
     needed = [label for key, label in (("email", "email"), ("phone", "phone number"))
-              if requirements[key]]
+              if contact[key]]
     # cal.com always needs at least one way to reach the attendee.
-    return " and ".join(needed) if needed else "an email or phone number"
+    description = " and ".join(needed) if needed else "an email or phone number"
+    questions = [
+        f"{q['label']} (key: {q['key']}" + (f", one of: {', '.join(q['options'])}" if q["options"] else "") + ")"
+        for q in _extra_questions(event_type)
+    ]
+    if questions:
+        description += "; also ask: " + ", ".join(questions)
+    return description
 
-
-def _missing_contact(requirements, email, phone):
-    """Return what's missing from the attendee's contact details, or None."""
-    if requirements["email"] and not email:
-        return "This event type needs the attendee's email."
-    if requirements["phone"] and not phone:
-        return "This event type needs the attendee's phone number."
-    if not email and not phone:
-        return "cal.com needs an email or phone number for the attendee."
-    return None
