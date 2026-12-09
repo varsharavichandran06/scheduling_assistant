@@ -23,12 +23,44 @@ EXAMPLE_PROMPTS = [
 # How often the bookings sidebar and calendar re-fetch, to pick up changes made outside the chat.
 REFRESH_INTERVAL = "30s"
 
+# The chat and the upcoming list scroll inside their own boxes, so the page itself never scrolls
+# and the title, calendar and input stay in view.
+CHAT_HEIGHT = 480  # fallback; PAGE_CSS sizes the chat box from the window height
+UPCOMING_HEIGHT = 480
+
+PAGE_CSS = """
+<style>
+/* No page scroll: the layout fills the window and only the boxes inside it scroll. */
+[data-testid="stMain"] { overflow: hidden; }
+[data-testid="stMainBlockContainer"] { padding-top: 4.5rem; padding-bottom: 1rem; }
+
+/* Suggestion buttons share one line, so keep their text from being cut off. */
+.st-key-suggestions button { padding: 0.25rem 0.35rem; }
+.st-key-suggestions button p { font-size: 0.8rem; white-space: nowrap; }
+
+/* Chat area: as tall as the window allows, leaving room for the title, input and suggestions. */
+.st-key-chat_box {
+    flex: 0 0 auto !important;
+    height: calc(100vh - CHAT_OFFSET) !important;
+    min-height: 10rem;
+}
+/* Streamlit also reserves the original pixel height on the wrapper around the box. */
+div:has(> .st-key-chat_box) { height: auto !important; flex: 0 0 auto !important; }
+
+/* Messages sit at the bottom of the box until it fills, then it scrolls. */
+.st-key-chat_box > :first-child { margin-top: auto; }
+
+/* Calendar: keep the month grid compact so it fits short windows. */
+.cal-grid .day { aspect-ratio: 1.25; }
+</style>
+"""
+
 CALENDAR_CSS = """
 <style>
 .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
 .cal-grid .weekday { text-align: center; font-size: 0.8rem; font-weight: 600; opacity: 0.6; }
 .cal-grid .day {
-    aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
+    aspect-ratio: 1.25; display: flex; align-items: center; justify-content: center;
     border-radius: 8px; font-size: 0.95rem;
 }
 .cal-grid .today { box-shadow: inset 0 0 0 2px #ff4b4b; }
@@ -99,11 +131,13 @@ def upcoming_panel():
         return
     if not bookings:
         st.caption("Nothing booked.")
-    for booking in bookings:
-        start = to_local(booking["start"])
-        label = f"**{short_date(start)} · {clock_time(start)}**  \nwith {attendee_names(booking)}"
-        with st.popover(label, use_container_width=True):
-            booking_details(booking)
+    with st.container(height=UPCOMING_HEIGHT, border=False):
+        for booking in bookings:
+            start = to_local(booking["start"])
+            label = (f"**{short_date(start)} · {clock_time(start)}**  \n"
+                     f"with {attendee_names(booking)}")
+            with st.popover(label, width="stretch"):
+                booking_details(booking)
     st.caption(f"Times in {st.session_state.assistant.time_zone.key}")
 
 
@@ -132,9 +166,9 @@ def calendar_panel():
     year, month = st.session_state.calendar_month
     previous, label, following = st.columns([1, 3, 1], vertical_alignment="center")
     previous.button("", icon=":material/chevron_left:", help="Previous month",
-                    on_click=shift_month, args=(-1,), use_container_width=True)
+                    on_click=shift_month, args=(-1,), width="stretch")
     following.button("", icon=":material/chevron_right:", help="Next month",
-                     on_click=shift_month, args=(1,), use_container_width=True)
+                     on_click=shift_month, args=(1,), width="stretch")
     label.markdown(f"<div style='text-align:center; font-size:1.1rem'>"
                    f"<b>{calendar.month_name[month]} {year}</b></div>", unsafe_allow_html=True)
     st.html(month_grid_html(year, month, load_upcoming_bookings() or []))
@@ -188,7 +222,7 @@ if "assistant" not in st.session_state:
     start_session()
 
 with st.sidebar:
-    if st.button("New conversation", icon=":material/add_comment:", use_container_width=True):
+    if st.button("New conversation", icon=":material/add_comment:", width="stretch"):
         start_session()
         st.rerun()
     upcoming_panel()
@@ -202,20 +236,33 @@ with chat_column:
     first_name = st.session_state.assistant.user_name.split(" ")[0]
     st.title(f"Welcome, {first_name}" if first_name else "Welcome")
 
-    for message in st.session_state.messages:
-        with st.chat_message(message["role"]):
-            st.markdown(message["content"])
+    # The conversation scrolls inside this invisible box, newest message at the bottom.
+    chat_box = st.container(height=CHAT_HEIGHT, border=False, key="chat_box")
+    with chat_box:
+        for message in st.session_state.messages:
+            with st.chat_message(message["role"]):
+                st.markdown(message["content"])
 
+    # Suggestions sit in a placeholder just above the input, so they can be cleared the moment
+    # a prompt arrives, before the (slow) reply is generated.
+    suggestion_slot = st.empty()
+    typed = st.chat_input("Book, reschedule, cancel or check your calendar...")
     example = None
-    if not st.session_state.messages:
-        st.caption("Manage your cal.com calendar in plain English. Try:")
-        suggestions = st.columns(2)[0]  # keep the stacked buttons to half the chat width
-        for prompt in EXAMPLE_PROMPTS:
-            if suggestions.button(prompt, use_container_width=True):
-                example = prompt
+    if not st.session_state.messages and not typed:
+        with suggestion_slot.container(key="suggestions"):
+            for column, suggestion in zip(st.columns(len(EXAMPLE_PROMPTS)), EXAMPLE_PROMPTS):
+                if column.button(suggestion, width="stretch"):
+                    example = suggestion
+        if example:
+            suggestion_slot.empty()
+    prompt = typed or example
 
-prompt = st.chat_input("Book, reschedule, cancel or check your calendar...") or example
+# The chat area leaves room below the title for the input and, until the conversation starts,
+# the suggestions row (3.5rem), so it grows once they are gone.
+conversation_started = bool(st.session_state.messages) or bool(prompt)
+st.html(PAGE_CSS.replace("CHAT_OFFSET", "17.5rem" if conversation_started else "21rem"))
+
 if prompt:
-    with chat_column:
+    with chat_box:
         answer(prompt)
-    st.rerun()  # redraw the sidebar and calendar with the change, and hide the suggestions
+    st.rerun()  # redraw the sidebar and calendar with the change
