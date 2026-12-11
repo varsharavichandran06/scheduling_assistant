@@ -14,7 +14,9 @@ plain language; it books, lists, cancels and reschedules meetings for you.
 It always confirms with you before booking, cancelling or rescheduling. A few examples:
 
 > Book a 30-min meeting with Sam tomorrow at 2 pm
+
 > What's on my calendar this week?
+
 > Move my Wednesday 1 pm to Thursday morning
 
 ## How it works
