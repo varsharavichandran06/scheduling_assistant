@@ -17,6 +17,7 @@ TEMPERATURE = 0.2
 # Upper bound on model/tool round trips for a single user message.
 MAX_TOOL_ROUNDS = 8
 
+# Instructions for the model. The {placeholders} are filled from the cal.com account.
 SYSTEM_PROMPT = """\
 You are a scheduling assistant for {name}, who manages their calendar on cal.com. Be brief.
 
@@ -52,6 +53,7 @@ bookings match.
 - Show times in a readable form. Never show uids or ids.
 """
 
+# The actions the model can ask for, described in OpenAI's tool format.
 TOOLS = [
     {
         "type": "function",
@@ -169,10 +171,12 @@ class SchedulingAssistant:
         self._llm = openai_client or OpenAI()
         self._model = model
         self._clock = clock
+        # Read once per conversation: the user's name, time zone and event types.
         self._profile = cal.get_me()
         self._tz = ZoneInfo(self._profile["timeZone"])
         self._event_types = {e["id"]: e for e in cal.list_event_types()}
         self._messages = [{"role": "system", "content": ""}]
+        # Maps each tool name to the method that runs it.
         self._tool_handlers = {
             "list_bookings": self._list_bookings,
             "find_available_slots": self._find_available_slots,
@@ -197,6 +201,7 @@ class SchedulingAssistant:
         self._messages[0]["content"] = self._system_prompt()
         self._messages.append({"role": "user", "content": user_message})
 
+        # The model either replies, or asks for tools whose results are sent back to it.
         for _ in range(MAX_TOOL_ROUNDS):
             response = self._llm.chat.completions.create(
                 model=self._model, messages=self._messages, tools=TOOLS, temperature=TEMPERATURE
@@ -215,6 +220,7 @@ class SchedulingAssistant:
         return "Sorry, I got stuck on that one. Could you rephrase it?"
 
     def _system_prompt(self):
+        """Fill the prompt with today's date, the coming days and the event types."""
         now = self._clock(self._tz)
         days = "\n".join(
             f"- {day:%A} {day:%Y-%m-%d}" + (" (today)" if offset == 0 else "")
@@ -250,6 +256,7 @@ class SchedulingAssistant:
 
     # Tool handlers
 
+    # View bookings.
     def _list_bookings(self, status="upcoming", after_start=None, before_end=None):
         bookings = self._cal.list_bookings(
             status,
@@ -258,6 +265,7 @@ class SchedulingAssistant:
         )
         return {"bookings": [self._summarize_booking(b) for b in bookings]}
 
+    # Look up open times.
     def _find_available_slots(self, event_type_id, start, end, reschedule_uid=None):
         slots = self._cal.get_available_slots(
             event_type_id, self._parse(start).isoformat(), self._parse(end).isoformat(),
@@ -265,6 +273,7 @@ class SchedulingAssistant:
         )
         return {"slots": [slot["start"] for day in sorted(slots) for slot in slots[day]]}
 
+    # Book a meeting.
     def _create_booking(self, event_type_id, start, attendee_name, attendee_email=None,
                         attendee_phone=None, notes=None, answers=None):
         booking = self._cal.create_booking(
@@ -273,10 +282,12 @@ class SchedulingAssistant:
         )
         return {"booked": self._summarize_booking(booking)}
 
+    # Cancel a meeting.
     def _cancel_booking(self, uid, reason=None):
         booking = self._cal.cancel_booking(uid, reason)
         return {"cancelled": self._summarize_booking(booking)}
 
+    # Move a meeting.
     def _reschedule_booking(self, uid, new_start, reason=None):
         booking = self._cal.reschedule_booking(uid, self._parse(new_start).isoformat(), reason)
         return {"rescheduled": self._summarize_booking(booking)}
@@ -304,6 +315,7 @@ class SchedulingAssistant:
         }
 
     def _to_local(self, value):
+        """Convert a cal.com time to the user's time zone."""
         return datetime.fromisoformat(value).astimezone(self._tz).isoformat()
 
 

@@ -105,6 +105,7 @@ def load_upcoming_bookings():
 
 
 def to_local(iso_value):
+    """A cal.com time in the user's time zone."""
     return datetime.fromisoformat(iso_value).astimezone(st.session_state.assistant.time_zone)
 
 
@@ -125,6 +126,7 @@ def attendee_names(booking):
 
 @st.fragment(run_every=REFRESH_INTERVAL)
 def upcoming_panel():
+    """List upcoming meetings; click one to see its details."""
     st.header("Upcoming")
     bookings = load_upcoming_bookings()
     if bookings is None:
@@ -143,6 +145,7 @@ def upcoming_panel():
 
 
 def booking_details(booking):
+    """What the popup for one meeting shows."""
     start, end = to_local(booking["start"]), to_local(booking["end"])
     st.markdown(f"**{booking['title']}**")
     st.markdown(f":material/event: {short_date(start)}, {clock_time(start)} – {clock_time(end)}")
@@ -157,6 +160,7 @@ def booking_details(booking):
 
 
 def shift_month(delta):
+    """Move the calendar back or forward by delta months."""
     year, month = st.session_state.calendar_month
     index = year * 12 + (month - 1) + delta
     st.session_state.calendar_month = (index // 12, index % 12 + 1)
@@ -164,6 +168,7 @@ def shift_month(delta):
 
 @st.fragment(run_every=REFRESH_INTERVAL)
 def calendar_panel():
+    """The month calendar with its previous and next buttons."""
     year, month = st.session_state.calendar_month
     previous, label, following = st.columns([1, 3, 1], vertical_alignment="center")
     previous.button("", icon=":material/chevron_left:", help="Previous month",
@@ -206,6 +211,7 @@ def month_grid_html(year, month, bookings):
 
 
 def answer(prompt):
+    """Show the user's message, get the assistant's reply and keep both."""
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -219,9 +225,11 @@ def answer(prompt):
     st.session_state.messages.append({"role": "assistant", "content": reply})
 
 
+# Streamlit reruns this script on every interaction; session_state keeps the conversation.
 if "assistant" not in st.session_state:
     start_session()
 
+# Page layout: upcoming list on the left, chat in the middle, calendar on the right.
 with st.sidebar:
     if st.button("New conversation", icon=":material/add_comment:", width="stretch"):
         start_session()

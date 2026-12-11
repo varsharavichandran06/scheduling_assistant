@@ -10,6 +10,7 @@ from cal_client import CalClient
 
 
 def main():
+    """Read messages and print replies until the user quits."""
     load_dotenv()
     assistant = SchedulingAssistant(CalClient(os.environ["CAL_API_KEY"]))
     print("Scheduling assistant ready. Type 'quit' to exit.\n")
@@ -25,6 +26,7 @@ def main():
         if not user_message:
             continue
 
+        # The assistant makes any cal.com calls itself and returns the text to show.
         try:
             reply = assistant.send(user_message)
         except openai.OpenAIError as err:

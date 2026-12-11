@@ -30,26 +30,49 @@ and availability is decided by cal.com itself, so it works with any cal.com acco
 
 ## Requirements
 
-- Python 3.10+
-- A **cal.com** account with at least one event type, and an API key
-- An **OpenAI** API key
+Have these ready before you start:
+
+- **Git** and **Python 3.10+**
+- A **cal.com API key**: sign up at <https://cal.com>, then go to Settings → Developer → API keys
+  and create a key. The account needs at least one event type (see Event Types).
+- An **OpenAI API key**: create one at <https://platform.openai.com/api-keys>. The account needs
+  API credit.
 
 ## Setup
 
-1. Install the dependencies:
+1. Clone the repository:
+
+   ```bash
+   git clone https://github.com/varsharavichandran06/scheduling_assistant.git
+   cd scheduling_assistant
+   ```
+
+2. Create and activate a virtual environment:
 
    ```bash
    python -m venv .venv
-   source .venv/bin/activate        # Windows: .venv\Scripts\activate
+   ```
+
+   | System | Activate with |
+   | --- | --- |
+   | macOS / Linux | `source .venv/bin/activate` |
+   | Windows (PowerShell) | `.venv\Scripts\Activate.ps1` |
+   | Windows (Command Prompt) | `.venv\Scripts\activate.bat` |
+   | Windows (Git Bash) | `source .venv/Scripts/activate` |
+
+3. Install the dependencies:
+
+   ```bash
    pip install -r requirements.txt
    ```
 
-2. Get your keys:
-   - **cal.com:** Settings → Developer → API keys → create a key.
-     Make sure you have an event type under Event Types.
-   - **OpenAI:** create a key at <https://platform.openai.com/api-keys>.
+4. Create your `.env` file from the example:
 
-3. Copy `.env.example` to `.env` and fill in your keys:
+   ```bash
+   cp .env.example .env
+   ```
+
+5. Open `.env` and replace the placeholders with your keys:
 
    ```
    CAL_API_KEY=your_cal_com_api_key

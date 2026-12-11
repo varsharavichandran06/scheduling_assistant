@@ -20,6 +20,7 @@ class CalApiError(Exception):
 
 
 class CalClient:
+    """One method per cal.com action; each returns the response's data."""
     def __init__(self, api_key, timeout=10):
         self._session = requests.Session()
         self._session.headers["Authorization"] = f"Bearer {api_key}"
@@ -55,6 +56,7 @@ class CalClient:
         return self._request("GET", "/bookings", BOOKINGS_API_VERSION, params=params)
 
     def get_booking(self, uid):
+        """Return a single booking."""
         return self._request("GET", f"/bookings/{uid}", BOOKINGS_API_VERSION)
 
     def create_booking(self, event_type_id, start, attendee_name, attendee_time_zone,
@@ -78,6 +80,7 @@ class CalClient:
         return self._request("POST", "/bookings", BOOKINGS_API_VERSION, json=body)
 
     def cancel_booking(self, uid, reason=None):
+        """Cancel a booking. Some accounts require a reason."""
         body = {"cancellationReason": reason} if reason else {}
         return self._request("POST", f"/bookings/{uid}/cancel", BOOKINGS_API_VERSION, json=body)
 
@@ -89,6 +92,7 @@ class CalClient:
         return self._request("POST", f"/bookings/{uid}/reschedule", BOOKINGS_API_VERSION, json=body)
 
     def _request(self, method, path, api_version=None, **kwargs):
+        """Send a request and return its data, raising CalApiError on failure."""
         headers = {"cal-api-version": api_version} if api_version else {}
         response = self._session.request(
             method, f"{BASE_URL}{path}", headers=headers, timeout=self._timeout, **kwargs
