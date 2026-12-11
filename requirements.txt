@@ -1,6 +1,6 @@
-openai
-requests
-python-dotenv
-streamlit
-tzdata
-pytest
+openai==3.66.0
+requests==2.34.2
+python-dotenv==1.2.4
+streamlit==1.68.0
+tzdata==2026.6
+pytest==9.2.0
