@@ -8,6 +8,7 @@ BASE_URL = "https://api.cal.com/v2"
 BOOKINGS_API_VERSION = "2024-08-13"
 EVENT_TYPES_API_VERSION = "2024-06-14"
 SLOTS_API_VERSION = "2024-09-04"
+SCHEDULES_API_VERSION = "2024-06-11"
 
 
 class CalApiError(Exception):
@@ -33,6 +34,10 @@ class CalClient:
     def list_event_types(self):
         """Return the user's event types (the templates bookings are made from)."""
         return self._request("GET", "/event-types", EVENT_TYPES_API_VERSION)
+
+    def get_schedules(self):
+        """Return the user's working-hours schedules."""
+        return self._request("GET", "/schedules", SCHEDULES_API_VERSION)
 
     def get_available_slots(self, event_type_id, start, end, time_zone,
                             booking_uid_to_reschedule=None):

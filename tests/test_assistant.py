@@ -50,6 +50,13 @@ OPEN_SLOTS = {
     ]
 }
 
+SCHEDULE = {
+    "id": 1, "isDefault": True, "timeZone": TIME_ZONE, "overrides": [],
+    "availability": [{"days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
+                      "startTime": "09:00", "endTime": "17:00"}],
+}
+
+
 def fixed_clock(tz):
     return datetime(2026, 12, 7, 9, 0, tzinfo=tz)  # a Monday
 
@@ -300,6 +307,31 @@ def test_find_available_slots_flattens_days_in_order(assistant, cal):
     result = run_tool(assistant, "find_available_slots", event_type_id=30,
                       start="2026-12-10T00:00:00-08:00", end="2026-12-12T00:00:00-08:00")
     assert result == {"slots": ["2026-12-10T16:00:00.000-08:00", "2026-12-11T09:00:00.000-08:00"]}
+
+
+@pytest.mark.parametrize("requested, reason", [
+    ("2026-12-10T08:00:00", "outside working hours"),  # before 9
+    ("2026-12-10T16:45:00", "outside working hours"),  # would end after 5
+    ("2026-12-12T11:00:00", "outside working hours"),  # Saturday
+    ("2026-12-10T12:15:00", "already booked"),  # overlaps the 12:00 booking
+    ("2026-12-10T14:10:00", "not a listed slot"),
+])
+def test_find_available_slots_explains_an_unavailable_time(assistant, cal, requested, reason):
+    cal.get_available_slots.return_value = OPEN_SLOTS
+    cal.get_schedules.return_value = [SCHEDULE]
+    cal.list_bookings.return_value = [make_booking()]
+    result = run_tool(assistant, "find_available_slots", event_type_id=30,
+                      start="2026-12-10T00:00:00", end="2026-12-10T23:59:00",
+                      requested_time=requested)
+    assert result["unavailable_reason"] == reason
+
+
+def test_find_available_slots_gives_no_reason_for_a_listed_time(assistant, cal):
+    cal.get_available_slots.return_value = OPEN_SLOTS
+    result = run_tool(assistant, "find_available_slots", event_type_id=30,
+                      start="2026-12-10T00:00:00", end="2026-12-10T23:59:00",
+                      requested_time="2026-12-10T12:30:00")
+    assert "unavailable_reason" not in result
 
 
 def test_find_available_slots_treats_naive_times_as_local(assistant, cal):

@@ -38,9 +38,14 @@ there is more than one, ask which one; never pick it yourself. If cal.com says s
 else is required, ask the user for it and try again.
 - cal.com decides what is available, not you. If cal.com refuses a request, explain its message.
 - Before asking for any attendee details or a confirmation for a new or moved meeting, call \
-find_available_slots for that day (with reschedule_uid when moving). If the requested time \
-isn't listed, say so right away, offer the nearest listed times and let the user choose one or \
-keep theirs (slots are only suggested start times, so cal.com has the final say). Ask nothing else in that message.
+find_available_slots for the whole of that day, passing requested_time if they gave one (and \
+reschedule_uid when moving). If the result has unavailable_reason, reply with only the reason \
+and other times. Do not mention or ask for the email or any other detail until they pick a time:
+  - "outside working hours": say the requested time is outside working hours.
+  - "already booked": say the requested time is already booked.
+  - "not a listed slot": say it isn't a listed slot, and that they can still keep it (cal.com \
+has the final say).
+  Then offer the nearest listed times, or another day if there are none.
 - Always confirm before calling create_booking, cancel_booking or reschedule_booking: say \
 exactly what will happen and wait for a yes, even when the request was complete and clear. \
 Confirm only once: the yes covers the whole action, including any detail cal.com asks for \
@@ -91,6 +96,10 @@ TOOLS = [
                     "event_type_id": {"type": "integer"},
                     "start": {"type": "string", "description": "Window start, ISO datetime."},
                     "end": {"type": "string", "description": "Window end, ISO datetime."},
+                    "requested_time": {
+                        "type": "string",
+                        "description": "The start time the user asked for, ISO datetime.",
+                    },
                     "reschedule_uid": {
                         "type": "string",
                         "description": "When looking for a new time for an existing booking, "
@@ -266,12 +275,20 @@ class SchedulingAssistant:
         return {"bookings": [self._summarize_booking(b) for b in bookings]}
 
     # Look up open times.
-    def _find_available_slots(self, event_type_id, start, end, reschedule_uid=None):
+    def _find_available_slots(self, event_type_id, start, end, reschedule_uid=None,
+                              requested_time=None):
         slots = self._cal.get_available_slots(
             event_type_id, self._parse(start).isoformat(), self._parse(end).isoformat(),
             self._tz.key, reschedule_uid,
         )
-        return {"slots": [slot["start"] for day in sorted(slots) for slot in slots[day]]}
+        starts = [slot["start"] for day in sorted(slots) for slot in slots[day]]
+        result = {"slots": starts}
+        if requested_time:
+            requested = self._parse(requested_time)
+            if requested not in [self._parse(s) for s in starts]:
+                result["unavailable_reason"] = self._unavailable_reason(
+                    event_type_id, requested, reschedule_uid)
+        return result
 
     # Book a meeting.
     def _create_booking(self, event_type_id, start, attendee_name, attendee_email=None,
@@ -314,9 +331,39 @@ class SchedulingAssistant:
             "notes": booking.get("description") or None,
         }
 
+    def _unavailable_reason(self, event_type_id, start, reschedule_uid):
+        """Why cal.com isn't offering this start time, as far as its data shows."""
+        event_type = self._event_types.get(event_type_id, {})
+        end = start + timedelta(minutes=event_type.get("lengthInMinutes", 0))
+        schedules = self._cal.get_schedules()
+        # An event type without its own schedule uses the default one.
+        schedule = next(
+            (s for s in schedules if s["id"] == event_type.get("scheduleId")),
+            next((s for s in schedules if s.get("isDefault")), None),
+        )
+        if schedule and not _within_hours(schedule, start, end):
+            return "outside working hours"
+        for booking in self._cal.list_bookings():
+            if (booking["uid"] != reschedule_uid and self._parse(booking["start"]) < end
+                    and start < self._parse(booking["end"])):
+                return "already booked"
+        return "not a listed slot"
+
     def _to_local(self, value):
         """Convert a cal.com time to the user's time zone."""
         return datetime.fromisoformat(value).astimezone(self._tz).isoformat()
+
+
+def _within_hours(schedule, start, end):
+    """Whether start to end fits in the schedule's hours for that date."""
+    zone = ZoneInfo(schedule["timeZone"])
+    start, end = start.astimezone(zone), end.astimezone(zone)
+    # A date override replaces the weekly hours for that day.
+    hours = ([o for o in schedule.get("overrides", []) if o["date"] == f"{start:%Y-%m-%d}"]
+             or [a for a in schedule["availability"] if f"{start:%A}" in a["days"]])
+    return start.date() == end.date() and any(
+        h["startTime"] <= f"{start:%H:%M}" and f"{end:%H:%M}" <= h["endTime"] for h in hours
+    )
 
 
 # Booking form fields that aren't extra questions: the attendee's name and contact details are
